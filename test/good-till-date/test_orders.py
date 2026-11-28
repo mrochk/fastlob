@@ -154,7 +154,7 @@ class TestOrdersGTD(unittest.TestCase):
         self.assertTrue(rgtd.success())
 
         s, _ = lob.get_status(rgtd.orderid())
-        self.assertEqual(s, OrderStatus.PENDING)
+        self.assertEqual(s, OrderStatus.PARTIAL)
 
         time.sleep(3.11)
 

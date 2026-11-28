@@ -172,7 +172,7 @@ class TestOrdersGTC(unittest.TestCase):
         self.assertEqual(s, OrderStatus.FILLED)
 
         s, _ = self.lob.get_status(mr2.orderid())
-        self.assertEqual(s, OrderStatus.PENDING)
+        self.assertEqual(s, OrderStatus.PARTIAL)
 
         self.lob.stop()
 
@@ -262,7 +262,7 @@ class TestOrdersGTC(unittest.TestCase):
 
         s, q = self.lob.get_status(mr.orderid())
 
-        self.assertEqual(s, OrderStatus.PENDING)
+        self.assertEqual(s, OrderStatus.PARTIAL)
         self.assertEqual(q, 5)
 
         s, q = self.lob.get_status(result.orderid())
@@ -291,7 +291,7 @@ class TestOrdersGTC(unittest.TestCase):
 
         s, q = self.lob.get_status(mr.orderid())
 
-        self.assertEqual(s, OrderStatus.PENDING)
+        self.assertEqual(s, OrderStatus.PARTIAL)
         self.assertEqual(q, todecimal_quantity(4.67))
 
         for r in result:

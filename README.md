@@ -1,4 +1,4 @@
-# fastlob | Python Limit-Order-Book
+# `fastlob` | Python Limit-Order-Book
 <br>
 
 **Limit-order-book (LOB) implementation in Python, with almost no dependencies.**
@@ -7,17 +7,13 @@
 
 <img src="https://github.com/mrochk/pylob/raw/main/logo.png" width=800>
 
-*Package currently in development.*
-
-*For now, I have decided to keep this project in pure Python (no interfacing with C/C++), but that may change in the future.*
-
 ***
 
 A limit-order book is a useful tool for anyone working with high-frequency market data, and sometimes you just want to be able to quickly start one, feed your data and extract features.
 
-`fastlob` is not well named, the goal is not to be fast, but rather to provide a simple and useful implementation. Otherwise this would not be written in Python.  
+`fastlob` is not well named, the goal is not to be fast, but rather to provide a correct, simple and useful implementation. Otherwise this would not be written in Python.  
 
-But if you want to quickly prototype a trading strategy, or analyze some historical data, this is the right package for you.
+If you want to quickly prototype a trading strategy, or analyze some historical data, this is the right package for you.
 
 This project was mainly born from the lack of good order-book packages in Python.  
 
@@ -31,13 +27,9 @@ This project was mainly born from the lack of good order-book packages in Python
 - Extract lob features: spread, midprice, volume, imbalance...
 - Simulate historical market data.
 
-The goal is to build an efficient and easy to use package, with a clean and comprehensible API. 
-
-We aim to keep it minimalist and simple, while keeping reasonable performances (for a pure Python implementation). We intend the final project to contain no more than 2000 lines of code.
-
 We implement three types of orders: *FOK*, *GTC* and *GTD*. Every order is initially defined as limit, but will be executed as a market order if its price matches the best (bid or ask) limit price in the book.
 
-*In the case of GTD orders, the book only supports whole seconds for the order expiry (order can not be set to expire in 3.8 seconds, in this case it will be rounded to 4, nearest integer).*
+*In the case of GTD orders, the book only supports whole seconds for the order expiry (order can not be set to expire in 3.8 seconds, in this case it will be rounded to 4, the nearest integer).*
 
 ## Installation
 
@@ -105,8 +97,8 @@ with Orderbook(name='example') as lob: # init and start lob in cm
 
 ## Contributing
 
-As mentioned earlier, this package is still in early development, and contributions are more than welcome.
+As mentioned earlier, this package is in development and contributions are more than welcome.
 
-Please do not hesitate to contact me or directly submit a pull request if you'd like to contribute, there are also various issues open on Github.
+Please do not hesitate to contact me or directly submit a pull request if you'd like to contribute.
 
-My e-mail: `mrochkoulets@gmail.com`
+My e-mail is `mrochkoulets@gmail.com`.

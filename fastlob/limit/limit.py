@@ -73,7 +73,7 @@ class Limit:
         '''Add (enqueue) an order to the limit order queue.'''
 
         self._orderqueue.append(order)
-        order.set_status(OrderStatus.PENDING)
+        if order.status() != OrderStatus.PARTIAL: order.set_status(OrderStatus.PENDING) # keep partial fills visible
         self._volume += order.quantity()
         self._valid_orders += 1
 
@@ -90,23 +90,35 @@ class Limit:
         '''Fill all orders in limit.'''
 
         while self.valid_orders() > 0:
-            order = self.next_order()
-            order.fill(order.quantity())
             self.pop_next_order()
 
     def pop_next_order(self) -> None:
-        '''Pop from the queue the next order to be executed. Does not return it, only removes it.'''
+        '''Pop from the queue the next order to be executed and mark it as filled. Does not return it.'''
 
         self._prune_canceled()
         order = self._orderqueue.popleft()
         self._valid_orders -= 1
-        self._volume -= order.quantity()
+        self._volume -= order.quantity() # must be done before the order is filled (quantity set to 0)
+        order.fill(order.quantity())
+        if order is self._fakeorder: self._fakeorder = None
 
     def update_order(self, order: Order, new_qty: Decimal) -> None:
-        '''Update an order.'''
+        '''Update the (remaining) quantity of an order. Decreasing it keeps the order's priority in the queue, 
+        increasing it sends the order to the back of the queue.'''
+
         diff = new_qty - order.quantity()
         self._volume += diff
+        if diff > 0: self._move_to_back(order)
         order.update(new_qty)
+
+    def _move_to_back(self, order: Order) -> None:
+        '''Move an order sitting in the queue to the back of it.'''
+
+        for i, queued in enumerate(self._orderqueue):
+            if queued is order:
+                del self._orderqueue[i]
+                self._orderqueue.append(order)
+                return
 
     def cancel_order(self, order: Order) -> None:
         '''Cancel an order.'''

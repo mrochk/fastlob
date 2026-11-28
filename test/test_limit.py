@@ -133,3 +133,24 @@ class TestLimit(unittest.TestCase):
 
         self.assertTrue(all([o.quantity() == 0 for o in orders]))
         self.assertTrue(all([o.status() == OrderStatus.FILLED for o in orders]))
+
+    def test_update_order_priority(self):
+        limit = Limit(todecimal_price(10))
+        a, b, c = (self.mkorder(OrderParams(OrderSide.ASK, 10, 2)) for _ in range(3))
+        for o in (a, b, c): limit.enqueue(o)
+
+        limit.update_order(a, todecimal_quantity(1)) # decrease: keeps priority
+        self.assertIs(limit.next_order(), a)
+        self.assertEqual(limit.volume(), 5)
+
+        limit.update_order(a, todecimal_quantity(5)) # increase: back of the queue
+        self.assertEqual([o.id() for o in limit._orderqueue], [b.id(), c.id(), a.id()])
+        self.assertIs(limit.next_order(), b)
+        self.assertEqual(limit.volume(), 9)
+        self.assertEqual(limit.valid_orders(), 3)
+        self.assertEqual(a.quantity(), 5)
+        self.assertEqual(a.status(), OrderStatus.PENDING)
+
+        limit.update_order(a, todecimal_quantity(5)) # same qty: nothing changes
+        self.assertEqual([o.id() for o in limit._orderqueue], [b.id(), c.id(), a.id()])
+

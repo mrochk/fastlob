@@ -119,7 +119,8 @@ class ExecutionResult:
 
     def execprices(self) -> Optional[defaultdict[Decimal, Decimal]]:
         '''Getter for execprices dict. This dictionary contains the quantity matched at each price level.'''
-        return self._execprices.copy()
+        if self._execprices is not None: return self._execprices.copy()
+        return None
 
     def __repr__(self) -> str:
         if self._messages:
