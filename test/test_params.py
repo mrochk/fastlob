@@ -81,3 +81,12 @@ class TestOrderParams(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             OrderParams(OrderSide.ASK, 1, 1, OrderType.GTD, 12)
+
+    def test_nan_inf_rejected(self):
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with self.assertRaises(ValueError): OrderParams(OrderSide.BID, bad, 1)
+            with self.assertRaises(ValueError): OrderParams(OrderSide.BID, 1, bad)
+
+    def test_number_too_large_for_precision(self):
+        with self.assertRaisesRegex(ValueError, 'does not fit with a decimal precision'):
+            todecimal_price(10**27) # 28 integer digits + 2 decimals > 28 digits

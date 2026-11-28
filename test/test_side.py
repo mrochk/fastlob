@@ -166,3 +166,26 @@ class TestSide(unittest.TestCase):
 
         self.assertTrue(side.empty())
         self.assertEqual(side.volume(), 0)
+
+    def test_delete_fakeorder_updates_side_volume(self):
+        for side in (AskSide(), BidSide()):
+            side.apply_snapshot([(10, 5), (11, 3)])
+            self.assertEqual(side.volume(), 8)
+
+            side.apply_updates([(10, 0)]) # delete fake order
+            self.assertEqual(side.size(), 1)
+            self.assertEqual(side.volume(), 3)
+
+            side.apply_updates([(11, 0)])
+            self.assertTrue(side.empty())
+            self.assertEqual(side.volume(), 0)
+
+    def test_delete_fakeorder_keeps_real_orders_volume(self):
+        side = AskSide()
+        side.apply_snapshot([(10, 5)])
+        side.place(self.mkorder(OrderParams(OrderSide.ASK, 10, 2)))
+        self.assertEqual(side.volume(), 7)
+
+        side.apply_updates([(10, 0)])
+        self.assertEqual(side.volume(), 2)
+        self.assertEqual(side.get_limit(side.best().price()).volume(), 2)

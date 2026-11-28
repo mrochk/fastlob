@@ -15,7 +15,7 @@ from fastlob.side import AskSide, BidSide
 from fastlob.order import OrderParams, Order, AskOrder, BidOrder
 from fastlob.enums import OrderSide, OrderStatus, OrderType
 from fastlob.result import ResultBuilder, ExecutionResult
-from fastlob.utils import time_asint, todecimal_quantity
+from fastlob.utils import time_asint, todecimal_quantity, zero
 from fastlob.consts import * 
 
 from .utils import not_running_error, check_limit_order
@@ -35,15 +35,18 @@ class Orderbook:
     _bidside: BidSide
     _orders: dict[str, Order]
     _expirymap: SortedDict
+    _expirylock: threading.Lock
     _start_time: int
     _alive: bool
+    _thread: Optional[threading.Thread]
+    _stop_event: threading.Event
     _logger: logging.Logger
     _updates: Iterable[dict]
 
-    def __init__(self, name: Optional[str] = 'LOB-1', start: Optional[bool] = False):
+    def __init__(self, name: Optional[str] = 'LOB', start: Optional[bool] = False):
         '''
         Args:
-            name (str, optional): Name. Defaults to 'LOB-1'.
+            name (str, optional): Name. Defaults to 'LOB'.
             start (bool, optional): Whether the LOB should be started after it's creation. Defaults to False.
         '''
         self._name       = name
@@ -51,8 +54,11 @@ class Orderbook:
         self._bidside    = BidSide()
         self._orders     = dict()
         self._expirymap  = SortedDict()
+        self._expirylock = threading.Lock()
         self._start_time = None
         self._alive      = False
+        self._thread     = None
+        self._stop_event = threading.Event()
         self._updates    = None
 
         self._logger = logging.getLogger(f'[{name}]')
@@ -94,15 +100,22 @@ class Orderbook:
     def start(self) -> None:
         '''Start the lob. Required before orders can be placed.'''
 
+        if self._alive:
+            self._logger.warning('lob is already running')
+            return
+
         def clean_expired_orders():
             while self._alive:
                 self._cancel_expired_orders()
-                time.sleep(0.1) # what value to set here ? maybe it should depend on the size of the book
+                # what value to set here ? maybe it should depend on the size of the book
+                if self._stop_event.wait(0.1): break
 
         self._alive = True
+        self._stop_event = threading.Event()
         self._start_time = time_asint()
         self._logger.info('starting background GTD orders manager..')
-        threading.Thread(target=clean_expired_orders).start()
+        self._thread = threading.Thread(target=clean_expired_orders, daemon=True)
+        self._thread.start()
         self._logger.info('lob started properly, ready to receive orders')
 
     def stop(self) -> None:
@@ -114,6 +127,9 @@ class Orderbook:
 
         self._alive = False
         self._start_time = None
+        self._stop_event.set()
+        if self._thread is not None: self._thread.join() # make sure only one cleaner thread can ever run
+        self._thread = None
         self._logger.info('lob stopped properly')
 
     def reset(self) -> None:
@@ -197,25 +213,29 @@ class Orderbook:
 
         self._logger.info('processing order params')
 
-        match orderparams.side:
-            case OrderSide.BID:
-                order = BidOrder(orderparams)
-                result = self._process_bid_order(order)
+        # Both sides are locked for the whole processing of the order, so that checking if the order is market,
+        # checking FOK feasibility, matching and placing the remainder is atomic. The locks must always be acquired
+        # in this order (ask then bid) to avoid deadlocks, and the _process_* methods must not lock themselves.
+        with self._askside.lock(), self._bidside.lock():
+            match orderparams.side:
+                case OrderSide.BID:
+                    order = BidOrder(orderparams)
+                    result = self._process_bid_order(order)
 
-            case OrderSide.ASK:
-                order = AskOrder(orderparams)
-                result = self._process_ask_order(order)
+                case OrderSide.ASK:
+                    order = AskOrder(orderparams)
+                    result = self._process_ask_order(order)
 
-        if result.success():
-            self._logger.info('order [%s] was processed successfully', order.id())
-            self._save_order(order, result)
+            if result.success():
+                self._logger.info('order [%s] was processed successfully', order.id())
+                self._save_order(order, result)
 
-        else: self._logger.warning('order was not successfully processed')
+            else: self._logger.warning('order was not successfully processed')
 
-        if order.status() == OrderStatus.PARTIAL:
-            msg = f'order [{order.id()}] partially filled by engine, {order.quantity()} placed at {order.price()}'
-            self._logger.info(msg)
-            result.add_message(msg)
+            if order.status() == OrderStatus.PARTIAL:
+                msg = f'order [{order.id()}] partially filled by engine, {order.quantity()} placed at {order.price()}'
+                self._logger.info(msg)
+                result.add_message(msg)
 
         return result.build()
 
@@ -224,7 +244,9 @@ class Orderbook:
 
         Args:
             orderid (str): Identifier of the order to cancel.
-            new_qty (Number): New quantity of the order. Must be > 0, otherwise you should call `lob.cancel` instead.
+            new_qty (Number): New (remaining) quantity of the order. Must be > 0, otherwise you should call 
+                `lob.cancel` instead. Decreasing the quantity keeps the order's priority in its limit, increasing it
+                sends the order to the back of the limit's queue.
 
         Returns:
             ExecutionResult: The result of the update.
@@ -398,7 +420,7 @@ class Orderbook:
         '''Get the best bid limit=(price, volume, #orders) in the lob.'''
 
         if self._bidside.empty():
-            self._logger.warning('calling <ob.best_bid> but lob does not contain ask limits')
+            self._logger.warning('calling <ob.best_bid> but lob does not contain bid limits')
             return None
 
         lim = self._bidside.best()
@@ -425,7 +447,7 @@ class Orderbook:
         if n is None:
             return self._bidside.volume()
 
-        sum_volume = 0
+        sum_volume = zero()
         for (_, volume, _) in self.best_bids(n):
             sum_volume += volume 
 
@@ -437,7 +459,7 @@ class Orderbook:
         if n is None:
             return self._askside.volume()
 
-        sum_volume = 0
+        sum_volume = zero()
         for (_, volume, _) in self.best_asks(n):
             sum_volume += volume 
 
@@ -468,13 +490,17 @@ class Orderbook:
         ask_price, ask_volume, _ = self.best_ask()
         bid_price, bid_volume, _ = self.best_bid()
 
+        if n is not None and n <= 0:
+            self._logger.error('calling <ob.weighted_midprice> with n = %s, n must be > 0', n)
+            return None
+
         if n is None: 
-            return (ask_volume * ask_price + bid_volume * bid_price) / (ask_volume + bid_volume)
+            return (ask_volume * bid_price + bid_volume * ask_price) / (ask_volume + bid_volume)
 
         sum_ask_volume = self.asks_volume(n)
         sum_bid_volume = self.bids_volume(n)
 
-        return (sum_ask_volume * ask_price + sum_bid_volume * bid_price) / (sum_ask_volume + sum_bid_volume)
+        return (sum_ask_volume * bid_price + sum_bid_volume * ask_price) / (sum_ask_volume + sum_bid_volume)
 
     def spread(self) -> Decimal:
         '''Get the lob spread.'''
@@ -490,9 +516,16 @@ class Orderbook:
         '''Get the lob imbalance for the `n` best limits on each side. 
         If `n` is not provided, takes all limits on each side.'''
 
+        if n is not None and n <= 0:
+            self._logger.error('calling <ob.imbalance> with n = %s, n must be > 0', n)
+            return None
+
         if n is None:
             bidvol = self.bids_volume()
             askvol = self.asks_volume()
+            if askvol + bidvol == 0:
+                self._logger.warning('calling <ob.imbalance> but lob is empty')
+                return None
             return (bidvol / (askvol + bidvol))
 
         if n > (max_prices := max(self.n_asks(), self.n_bids())):
@@ -619,8 +652,7 @@ class Orderbook:
                 return result
 
             # execute the order
-            with self._askside.lock():
-                result = engine.execute(order, self._askside)
+            result = engine.execute(order, self._askside)
 
             if not result.success():
                 self._logger.error('bid market order [%s] could not be executed by engine', order.id())
@@ -630,11 +662,10 @@ class Orderbook:
 
                 result = ResultBuilder.market_to_partial(result)
 
-                with self._bidside.lock():
-                    self._bidside.place(order)
-                    msg = f'order [{order.id()}] partially executed, {order.quantity()} was placed as a bid limit order'
-                    self._logger.info(msg)
-                    result.add_message(msg)
+                self._bidside.place(order)
+                msg = f'order [{order.id()}] partially executed, {order.quantity()} was placed as a bid limit order'
+                self._logger.info(msg)
+                result.add_message(msg)
 
             self._logger.info('executed bid market order [%s]', order.id())
             return result
@@ -652,7 +683,7 @@ class Orderbook:
             return result
 
         # place the order in the side
-        with self._bidside.lock(): self._bidside.place(order)
+        self._bidside.place(order)
 
         result.set_success(True)
         self._logger.info('order [%s] successfully placed', order.id())
@@ -672,8 +703,7 @@ class Orderbook:
                 return result
 
             # execute the order
-            with self._bidside.lock():
-                result = engine.execute(order, self._bidside)
+            result = engine.execute(order, self._bidside)
 
             if not result.success():
                 self._logger.error('ask market order [%s] could not be executed by engine', order.id())
@@ -683,11 +713,10 @@ class Orderbook:
 
                 result = ResultBuilder.market_to_partial(result)
 
-                with self._askside.lock():
-                    self._askside.place(order)
-                    msg = f'order {order.id()} partially executed, {order.quantity()} was placed as an ask limit order'
-                    self._logger.info(msg)
-                    result.add_message(msg)
+                self._askside.place(order)
+                msg = f'order {order.id()} partially executed, {order.quantity()} was placed as an ask limit order'
+                self._logger.info(msg)
+                result.add_message(msg)
 
             self._logger.info('executed ask market order [%s]', order.id())
             return result
@@ -705,7 +734,7 @@ class Orderbook:
             return result
 
         # place the order in the side
-        with self._askside.lock(): self._askside.place(order)
+        self._askside.place(order)
 
         result.set_success(True)
         self._logger.info('order [%s] successfully placed', order.id())
@@ -718,31 +747,25 @@ class Orderbook:
         if order.otype() == OrderType.GTD and result._kind.in_limit():
 
             self._logger.info('order is a limit GTD order, adding order to expiry map')
-            if order.expiry() not in self._expirymap.keys(): self._expirymap[order.expiry()] = list()
-            self._expirymap[order.expiry()].append(order)
+            with self._expirylock:
+                if order.expiry() not in self._expirymap.keys(): self._expirymap[order.expiry()] = list()
+                self._expirymap[order.expiry()].append(order)
 
     def _cancel_expired_orders(self):
         '''Background expired orders cleaner.'''
 
-        timestamps = self._expirymap.keys()
-        if not timestamps: return
-
         now = time_asint()
-        keys_outdated = filter(lambda timestamp: timestamp < now, timestamps)
 
-        for key in keys_outdated:
-            expired_orders = self._expirymap[key]
+        # take the expired entries out of the map first (orders can be added to it by other threads meanwhile)
+        with self._expirylock:
+            expired = [(key, self._expirymap.pop(key)) for key in list(self._expirymap.keys()) if key < now]
 
+        for key, expired_orders in expired:
             self._logger.info('GTD orders: cancelling %s with t=%s', len(expired_orders), key)
 
             for order in expired_orders:
-                if not order.valid(): continue
+                side = self._askside if order.side() == OrderSide.ASK else self._bidside
 
-                match order.side():
-                    case OrderSide.ASK:
-                        with self._askside.lock(): self._askside.cancel_order(order)
-
-                    case OrderSide.BID:
-                        with self._bidside.lock(): self._bidside.cancel_order(order)
-
-            del self._expirymap[key]
+                with side.lock():
+                    # must be checked under the lock, the order could have been matched or canceled meanwhile
+                    if order.valid(): side.cancel_order(order)

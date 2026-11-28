@@ -121,7 +121,7 @@ class Side(abc.ABC):
         match order.otype():
             case OrderType.FOK: # check that order quantity can be filled
                 if not self.immediately_matched(order):
-                    return 'FOK bid order is not immediately matchable'
+                    return f'FOK {order.side().name.lower()} order is not immediately matchable'
         return None
 
     def _price_exists(self, price: Decimal) -> bool:
@@ -186,7 +186,9 @@ class Side(abc.ABC):
         limit = self.get_limit(price)
         if not limit.fakeorder_exists(): return
 
+        prev_limit_volume = limit.volume()
         limit.delete_fakeorder()
+        self.update_volume(limit.volume() - prev_limit_volume)
         if limit.volume() == 0.0: self.pop_limit(price)
 
 class BidSide(Side):
